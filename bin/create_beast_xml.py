@@ -1,6 +1,6 @@
 #!/usr/bin/env python
 
-"""Fill the SDEVO BEAST template from a subsampled simulation FASTA.
+"""Fill a BEAST XML template from a subsampled simulation FASTA.
 
 Examples, run from the project directory:
     python bin/create_beast_xml.py sample.fasta --simulation-log run.tsv --output run.xml
@@ -10,10 +10,11 @@ FASTA headers must be state_id_death_time, as written by log_to_fasta.py.
 Sequences, type traits, alignment IDs/references, sampling proportions, and
 BEAST output filenames are replaced. Sampling proportions are calculated
 separately for center and edge: sampled / final survivors in the full log.
-The fixed clock.rate is the mean of mutations / (simulation ticks * sequence
+The clock.rate value is the mean of mutations / (simulation ticks * sequence
 length) over sampled cells. Mutation counts come from their logged mutation
 sets. Final survivors are logged at step + 1, so the tick count is the maximum
-death_date minus one. The linked relative clock rates remain estimated by MCMC.
+death_date minus one. The clock model and parameter-estimation settings are
+preserved from the template.
 This empirical mean describes sampled root-to-tip lineages; it approximates
 the normalized clock's branch-time-weighted mean.
 Other model parameters, priors, operators, and MCMC settings stay as in the
@@ -226,16 +227,14 @@ def create_beast_xml(
     simulation_log: str | Path,
     output_path: str | Path,
     template_path: str | Path = DEFAULT_TEMPLATE,
-    clock_model: str = "sdevo",
     chain_length: int | None = None,
     log_every: int | None = None,
 ) -> Path:
     """Fill the template and return the path to a newly created XML file.
 
     The FASTA, full simulation log, and output paths are required. Only the
-    template path defaults to the project's SDEVO template asset. The strict
-    model keeps the same BDMM-Prime prior and empirical global clock rate,
-    replacing only the state-dependent sequence clock with a strict clock.
+    template path defaults to the project's SDEVO template asset. The supplied
+    template defines the clock model, its links, and parameter-estimation flags.
     """
     fasta_path = find_fasta(fasta_path)
     records = read_fasta(fasta_path)
@@ -285,32 +284,8 @@ def create_beast_xml(
     rho_values[0].set("dimension", str(len(TYPES)))
     rho_values[0].text = " ".join(str(proportions[state]) for state in TYPES)
 
-    clocks = [
-        element for element in root.iter("branchRateModel")
-        if element.get("spec", "").endswith("BdmmStateClock")
-    ]
-    if len(clocks) != 1:
-        raise ValueError("Template must contain one SDevo state-dependent clock.")
-    clock_values = clocks[0].findall("parameter[@name='clock.rate']")
-    if len(clock_values) != 1:
-        raise ValueError("Template must define one clock.rate parameter.")
-    clock_values[0].text = str(clock_rate)
-    clock_values[0].set("estimate", "false")
-    relative_reference = clocks[0].get("relativeClockRates", "")
-    relative_parameters = [
-        element for element in root.iter("parameter")
-        if relative_reference.startswith("@") and element.get("id") == relative_reference[1:]
-    ]
-    if len(relative_parameters) != 1:
-        raise ValueError("Template must reference one parameter for relativeClockRates.")
-    relative_parameters[0].set("estimate", "true")
-
-    if clock_model == "strict":
-        clock = clocks[0]
-        clock.set("spec", "beast.evolution.branchratemodel.StrictClockModel")
-        del clock.attrib["normalize"]
-        del clock.attrib["relativeClockRates"]
-        clock.remove(clock.find("typedTree"))
+    clock_value = root.find(".//branchRateModel/parameter[@name='clock.rate']")
+    clock_value.text = str(clock_rate)
 
     if chain_length is not None:
         root.find("run").set("chainLength", str(chain_length))
@@ -339,7 +314,7 @@ def create_beast_xml(
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
-        description="Create a BEAST SDevo or strict-clock XML from subsampled simulation sequences."
+        description="Fill a BEAST XML template from subsampled simulation sequences."
     )
     parser.add_argument(
         "fasta", type=Path,
@@ -349,8 +324,7 @@ def main(argv: list[str] | None = None) -> None:
         "--simulation-log", type=Path, required=True,
         help="full simulation TSV used to calculate sampling proportions and the empirical clock rate",
     )
-    parser.add_argument("--template", type=Path, default=DEFAULT_TEMPLATE, help="SDEVO XML template")
-    parser.add_argument("--clock-model", choices=("sdevo", "strict"), default="sdevo")
+    parser.add_argument("--template", type=Path, default=DEFAULT_TEMPLATE, help="BEAST XML template defining the clock model")
     parser.add_argument("--chain-length", type=int, help="override the template MCMC chain length")
     parser.add_argument("--log-every", type=int, help="override the template logging interval")
     parser.add_argument(
@@ -362,7 +336,7 @@ def main(argv: list[str] | None = None) -> None:
         output = create_beast_xml(
             args.fasta, simulation_log=args.simulation_log,
             template_path=args.template, output_path=args.output,
-            clock_model=args.clock_model, chain_length=args.chain_length, log_every=args.log_every,
+            chain_length=args.chain_length, log_every=args.log_every,
         )
     except (OSError, ValueError, ArithmeticError, ET.ParseError) as error:
         parser.error(str(error))

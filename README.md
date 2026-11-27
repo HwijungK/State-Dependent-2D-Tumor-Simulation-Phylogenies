@@ -40,7 +40,8 @@ MCMC chain. A BEAST task that must execute again starts a fresh chain.
 | `--outdir` | `results/` in the launch directory | Published results |
 | `--n` | `100` | Absolute number of final survivors to sample |
 | `--seed` | `42` | Subsampling seed; `null` disables the fixed seed |
-| `--template` | `assets/SDEVO_template.xml` in the project | Common model template |
+| `--sdevo_template` | `assets/SDEVO_template.xml` in the project | SDevo model template |
+| `--strict_clock_template` | `assets/Strict_Clock_template.xml` in the project | Strict-clock model template |
 | `--chain_length` | `5000000` | MCMC steps per model |
 | `--log_every` | `1000` | MCMC logging interval |
 | `--beast` | `beast` | BEAST executable |
@@ -65,7 +66,7 @@ flowchart TD
     FA --> F[Sampled FASTA]
     F --> XML[CREATE_BEAST_XML]
     L --> XML
-    TEMPLATE[Template XML] --> XML
+    TEMPLATE[SDevo and strict-clock templates] --> XML
     XML --> SX[SDevo XML]
     XML --> CX[Strict-clock XML]
     SX --> BEAST[RUN_BEAST: separate task per XML]
@@ -109,9 +110,9 @@ Tree visualizations use the sampled ancestry; world plots use all final survivor
 
 | Where | Difference | Why and how |
 | --- | --- | --- |
-| `CREATE_BEAST_XML` inputs in `main.nf` | Added the full simulation TSV and the template as inputs | FASTA alone cannot provide the full per-state survivor totals needed for sampling proportions, or the mutation counts and elapsed ticks used to calibrate the global clock. The FASTA channel is joined to its original log by run index; the template is a staged file input. |
+| `CREATE_BEAST_XML` inputs in `main.nf` | Added the full simulation TSV and both model templates as inputs | FASTA alone cannot provide the full per-state survivor totals needed for sampling proportions, or the mutation counts and elapsed ticks used to calibrate the global clock. The FASTA channel is joined to its original log by run index; both templates are staged file inputs. |
 | `VISUALIZE` inputs in `main.nf` | Added the full simulation TSV and sampled ancestry | The rates TSV has only cell IDs and rates, with no coordinates or parent relationships. The full log supplies final-world positions; the sampled ancestry supplies the tree. Both are joined to the corresponding rate file. |
-| `CREATE_BEAST_XML` / `bin/create_beast_xml.py` | Defined how the strict-clock control is constructed | Both models share sequences, BDMM-Prime tree prior, sampling proportions, empirical fixed global clock, chain length, logging interval, and per-run seed. The strict model replaces `BdmmStateClock` with `StrictClockModel` and removes its state-clock-only attributes and embedded mapped tree. Birth rates remain estimated through the common BDMM-Prime prior. |
+| `CREATE_BEAST_XML` / `bin/create_beast_xml.py` | Model selection is controlled by the supplied template | The workflow fills `SDEVO_template.xml` and `Strict_Clock_template.xml` separately. The script updates shared data, sampling proportions, the empirical clock value, filenames, and requested MCMC settings; clock classes, model links, and estimation flags are preserved from each template. No clock-model switch or conversion is needed. The supplied templates retain the same BDMM-Prime prior and differ in their sequence clocks. |
 | `RUN_BEAST` | The two XMLs produce two independent tasks per simulation | A BEAST invocation runs one XML. The SDevo and strict-clock channels are tagged with their model names and combined into one process input channel; each task receives one XML. |
 | `RUN_BEAST` outputs | Used BEAST's `<model>.typed.node.trees` naming and retained the other tree samples and state file | The drawing says `node.typed.trees`; the supplied template writes `typed.node.trees`. Keeping the native logger names avoids renaming or confusing the formats. Untyped trees, fully mapped trees, and MCMC state files are also published. |
 | Process outputs / `publishDir` | Added per-run, per-stage, and per-model directories | Configurations can reuse filenames. Nextflow task directories isolate execution; publication paths prevent collisions. Downstream stages read channel outputs rather than asynchronously published files. |
@@ -119,7 +120,7 @@ Tree visualizations use the sampled ancestry; world plots use all final survivor
 | `bin/create_beast_xml.py` | Resolved committed merge markers and corrected the default template filename | The markers made the script invalid Python. The required explicit `--simulation-log` option is preserved with its clock-calibration behavior, and the default now points to the existing `assets/SDEVO_template.xml`. |
 | `bin/sim.py`, `generate_strands()` | Corrected mutation-site indexing | Mutation IDs start at 1; sequence construction previously used `0..length-1`, adding an unused site and omitting the last mutation. Both loops now use `1..length`, so FASTA differences agree with logged mutations and clock calibration. |
 | `bin/visualize_sim.py` | Added a headless visualization entry point | The existing visuals were notebook-driven. The script reuses the ancestry plotting functions and saves world PNGs, a tree PNG/SVG, and annotated Newick without a GUI. The tree time axis is explicitly logged simulation time, including final-snapshot bookkeeping. |
-| `nextflow.config` | Made N, seeds, template, BEAST executable, and MCMC settings explicit | The drawing does not specify these values. Defaults use N=100 and seed=42; the chain length and logging interval match the existing template. All can be overridden from the command line. |
+| `nextflow.config` | Made N, seeds, both templates, BEAST executable, and MCMC settings explicit | The drawing does not specify these values. Defaults use N=100 and seed=42; the chain length and logging interval match the supplied templates. All can be overridden from the command line. |
 
 The existing lineage statistic remains `generation / (max(death_date) - 1)`;
 the founder's generation is still 1. Ground-truth birth rates remain observed

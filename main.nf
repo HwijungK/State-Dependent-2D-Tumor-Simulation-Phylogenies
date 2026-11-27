@@ -96,7 +96,8 @@ process CREATE_BEAST_XML {
 
     input:
     tuple val(run_index), path(fasta), path(sim_log)
-    path template
+    path sdevo_template
+    path strict_clock_template
 
     output:
     tuple val(run_index), path('sdevo.xml'), emit: sdevo
@@ -104,11 +105,11 @@ process CREATE_BEAST_XML {
 
     script:
     """
-    create_beast_xml.py "${fasta}" --simulation-log "${sim_log}" --template "${template}" \
-        --clock-model sdevo --output sdevo.xml \
+    create_beast_xml.py "${fasta}" --simulation-log "${sim_log}" --template "${sdevo_template}" \
+        --output sdevo.xml \
         --chain-length ${params.chain_length} --log-every ${params.log_every}
-    create_beast_xml.py "${fasta}" --simulation-log "${sim_log}" --template "${template}" \
-        --clock-model strict --output strict_clock.xml \
+    create_beast_xml.py "${fasta}" --simulation-log "${sim_log}" --template "${strict_clock_template}" \
+        --output strict_clock.xml \
         --chain-length ${params.chain_length} --log-every ${params.log_every}
     """
 }
@@ -170,7 +171,8 @@ workflow {
     LOG_TO_FASTA(SUBSAMPLE.out.survivors)
     CREATE_BEAST_XML(
         LOG_TO_FASTA.out.fasta.join(SIMULATE.out.log),
-        file(params.template, checkIfExists: true)
+        file(params.sdevo_template, checkIfExists: true),
+        file(params.strict_clock_template, checkIfExists: true)
     )
     VISUALIZE(
         LINEAGE_MEAN_BIRTHRATE.out.rates.join(SUBSAMPLE.out.ancestry).join(SIMULATE.out.log)
