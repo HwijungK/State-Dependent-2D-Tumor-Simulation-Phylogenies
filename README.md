@@ -3,7 +3,8 @@
 `main.nf` implements `concept-DAG.png`: simulation, two birth-rate summaries,
 subsampling, FASTA conversion, simulation visualizations, two BEAST XMLs,
 independent SDevo and strict-clock BEAST runs, posterior birth-probability summaries,
-maximum clade credibility trees, and comparisons with the simulated ancestry.
+maximum clade credibility trees, comparison metrics, and side-by-side plots of
+the actual and BEAST trees.
 
 ## Run
 
@@ -84,6 +85,9 @@ flowchart TD
     MCC --> COMP[COMPARE_TREES]
     A --> COMP
     COMP --> METRICS[Tree comparison metrics and differing clades per model]
+    MCC --> TC[PLOT_TREE_COMPARISON]
+    A --> TC
+    TC --> TP[Actual and BEAST tree comparison PNG/SVG per model]
     RATE --> VIS[VISUALIZE]
     A --> VIS
     L --> VIS
@@ -111,6 +115,8 @@ subsample/        subsampled.tsv
 visualizations/   world_states.png
                   world_lineage_mean_birthrate.png
                   sampled_tree.png, sampled_tree.svg, sampled_tree.nwk
+visualizations/sdevo/ tree_comparison.png, tree_comparison.svg
+visualizations/strict_clock/ tree_comparison.png, tree_comparison.svg
 xml/              sdevo.xml, strict_clock.xml
 beast/sdevo/      sdevo.log, sdevo.trees, sdevo.typed.trees,
                   sdevo.typed.node.trees, the MCMC state file,
@@ -152,13 +158,32 @@ Spearman correlation and p-value, and scaled mean absolute error.
 `tree_comparison.txt` contains the readable report and the cell IDs in every
 differing clade. CLI reports call the BEAST tree "inferred" for either model.
 
-The CLI can also run independently:
+`PLOT_TREE_COMPARISON` calls `bin/plot_tree_comparison.py` for each model's
+`summary.tree` and the same run's sampled ancestry TSV. It uses Biopython
+`Phylo.draw` with Matplotlib to save an actual-tree/BEAST-tree figure as PNG and
+SVG under `visualizations/<model>/`. Both panels use matching cell IDs, cell-state
+colors, spacing, and a shared time scale, with sampling aligned at zero. The
+actual tree is ladderized; inferred branches are rotated to reduce tip-order
+differences while preserving the inferred topology and branch lengths. Single-child
+ancestry paths are collapsed with their lengths summed, and both trees begin at
+the sampled cells' most recent common ancestor, excluding the founder's stem.
+The time axis uses logged simulation ticks and assumes one BEAST time unit per
+tick, as calibrated by the workflow. The plot always uses time, independently
+of `--comparison_branch_length`, and rejects mismatched taxa or sampling times.
+Conflicting topologies can still have different tip orders.
+
+The CLIs can also run independently:
 
 ```bash
 python bin/compare_trees.py \
     --beast-tree results/run_0/beast/sdevo/summary.tree \
     --ancestry-log results/run_0/subsample/subsampled.tsv \
     --branch-length time --output tree_comparison.tsv > tree_comparison.txt
+
+python bin/plot_tree_comparison.py \
+    --summary-tree results/run_0/beast/sdevo/summary.tree \
+    --ancestry-log results/run_0/subsample/subsampled.tsv \
+    --model sdevo --output-dir results/run_0/visualizations/sdevo
 ```
 
 The ancestry TSV must include `id`, `parent_id`, `birth_date`, `death_date`, and
@@ -198,6 +223,7 @@ state of an interrupted BEAST task.
 | `CALCULATE_PREDICTED_BIRTHRATE` | Extended the diagram beyond BEAST logs with posterior birth-probability summaries | Each completed model log feeds the existing prediction script; per-sample probabilities and a mean center-minus-edge summary are published separately for every run and model. |
 | `SUMMARIZE_BEAST_TREES` | Added TreeAnnotator after each BEAST run | The ordinary posterior tree file becomes one maximum clade credibility summary with common ancestor node heights and the configured burn-in. Existing `RUN_BEAST` inputs, script, and outputs are unchanged so completed tasks can be reused. |
 | `COMPARE_TREES` | Added comparisons against the sampled simulation ancestry | Each model's summary is paired by run index with the sampled cells and all their ancestors. The CLI saves metrics and reports differing cell clades without changing upstream processes. |
+| `PLOT_TREE_COMPARISON` | Added actual and BEAST tree plots for each model | TreeAnnotator summaries and sampled ancestry feed Biopython/Matplotlib panels with matching styles, reduced tip-order differences, and equal time scales; PNG and SVG files are published per run and model. |
 
 The existing lineage statistic remains `generation / (max(death_date) - 1)`;
 the founder's generation is still 1. Ground-truth birth rates remain observed
@@ -218,7 +244,8 @@ nextflow run main.nf -profile smoke --outdir smoke-results -resume
 ```
 
 The smoke profile uses both growth models with 64 target cells, 12 sampled
-survivors, and 100 MCMC steps logged every 20 steps. It exercises all eleven
+survivors, and 100 MCMC steps logged every 20 steps. It exercises all twelve
 process definitions, including four real BEAST executions and four posterior
-prediction tasks, plus four TreeAnnotator tasks and four tree comparisons (30 tasks total).
+prediction tasks, plus four TreeAnnotator tasks, four tree comparisons, and four
+comparison plot tasks (34 tasks total).
 These short chains verify execution and output contracts, not posterior convergence.

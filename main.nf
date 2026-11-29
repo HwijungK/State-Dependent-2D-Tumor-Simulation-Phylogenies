@@ -200,6 +200,25 @@ process COMPARE_TREES {
 }
 
 
+process PLOT_TREE_COMPARISON {
+    tag "run_${run_index}:${model}"
+    publishDir { "${params.outdir}/run_${run_index}/visualizations/${model}" }, mode: 'copy'
+
+    input:
+    tuple val(run_index), val(model), path(summary_tree), path(ancestry)
+
+    output:
+    tuple val(run_index), val(model), path('tree_comparison.{png,svg}'), emit: plots
+
+    script:
+    """
+    export MPLCONFIGDIR="\$PWD/.matplotlib"
+    plot_tree_comparison.py --ancestry-log "${ancestry}" --summary-tree "${summary_tree}" \
+        --model "${model}" --output-dir .
+    """
+}
+
+
 process CALCULATE_PREDICTED_BIRTHRATE {
     tag "run_${run_index}:${model}"
     publishDir { "${params.outdir}/run_${run_index}/rates/${model}" }, mode: 'copy'
@@ -252,6 +271,10 @@ workflow {
         RUN_BEAST.out.trees.map { index, model, posterior_trees, _typed_trees -> tuple(index, model, posterior_trees) }
     )
     COMPARE_TREES(
+        SUMMARIZE_BEAST_TREES.out.summary.combine(SUBSAMPLE.out.ancestry, by: 0)
+    )
+    PLOT_TREE_COMPARISON(
+        // Each run has two model summaries; combine retains both matches.
         SUMMARIZE_BEAST_TREES.out.summary.combine(SUBSAMPLE.out.ancestry, by: 0)
     )
 }
