@@ -1,8 +1,9 @@
 # Eden simulation workflow
 
 `main.nf` implements `concept-DAG.png`: simulation, two birth-rate summaries,
-subsampling, FASTA conversion, simulation visualizations, two BEAST XMLs, and
-independent SDevo and strict-clock BEAST runs.
+subsampling, FASTA conversion, simulation visualizations, two BEAST XMLs,
+independent SDevo and strict-clock BEAST runs, posterior birth-probability summaries,
+maximum clade credibility trees, and comparisons with the simulated ancestry.
 
 ## Run
 
@@ -15,7 +16,8 @@ python -m pip install -r requirements.txt
 nextflow run main.nf
 ```
 
-Put BEAST on `PATH`, or pass `--beast /path/to/beast`. The supplied XML uses the
+Put BEAST and TreeAnnotator on `PATH`, or pass `--beast /path/to/beast` and
+`--treeannotator /path/to/treeannotator`. The supplied XML uses the
 BEAST 2.6 API. The full workflow was tested with BEAST 2.6.7, BDMM-Prime 0.0.30,
 SDevo 0.0.2, SA 2.0.2, and BEASTLabs 1.9.7. See
 [BEAST's package instructions](https://www.beast2.org/managing-packages/) for package management.
@@ -42,10 +44,13 @@ MCMC chain. A BEAST task that must execute again starts a fresh chain.
 | `--seed` | `42` | Subsampling seed; `null` disables the fixed seed |
 | `--sdevo_template` | `assets/SDEVO_template.xml` in the project | SDevo model template |
 | `--strict_clock_template` | `assets/Strict_Clock_template.xml` in the project | Strict-clock model template |
-| `--chain_length` | `5000000` | MCMC steps per model |
+| `--chain_length` | `100000` | MCMC steps per model |
 | `--log_every` | `1000` | MCMC logging interval |
 | `--beast` | `beast` | BEAST executable |
+| `--treeannotator` | `treeannotator` | TreeAnnotator executable |
+| `--comparison_branch_length` | `time` | Simulation branch lengths for tree comparison: `time` or `mutation` (one unit per generation) |
 | `--beast_seed` | `42` | Base MCMC seed; the run index is added |
+| `--burnin` | `0.1` | Fraction discarded before birth-probability calculations and tree summarization; use increments of `0.01` |
 
 ## Data flow
 
@@ -72,6 +77,13 @@ flowchart TD
     SX --> BEAST[RUN_BEAST: separate task per XML]
     CX --> BEAST
     BEAST --> LOG[Posterior logs and tree samples per model]
+    LOG --> PRED[CALCULATE_PREDICTED_BIRTHRATE]
+    PRED --> PROBS[Per-sample birth probabilities and mean summaries per model]
+    LOG --> TA[SUMMARIZE_BEAST_TREES]
+    TA --> MCC[Maximum clade credibility tree per model]
+    MCC --> COMP[COMPARE_TREES]
+    A --> COMP
+    COMP --> METRICS[Tree comparison metrics and differing clades per model]
     RATE --> VIS[VISUALIZE]
     A --> VIS
     L --> VIS
@@ -80,6 +92,8 @@ flowchart TD
 
 All channels retain the numeric run index. Joins match on that index, so parallel
 runs cannot pair one simulation's FASTA or rates with another simulation's log.
+Tree comparison uses `combine(..., by: 0)` to pair both model summaries with the
+same run's sampled ancestry, retaining the model name in each task and output.
 
 ## Results
 
@@ -89,6 +103,8 @@ Each JSON entry publishes to its own `results/run_<index>/` directory:
 simulation/       configured lifetime and update TSV files
 rates/            survivor_lineage_mean_birthrate.tsv
                   ground_truth_birthrate.tsv
+rates/sdevo/      predicted_birthrates.tsv, predicted_birthrate_summary.tsv
+rates/strict_clock/ corresponding predicted-birthrate TSV files
 subsample/        subsampled.tsv
                   subsampled_survivors.tsv
                   subsampled.fasta
@@ -97,14 +113,72 @@ visualizations/   world_states.png
                   sampled_tree.png, sampled_tree.svg, sampled_tree.nwk
 xml/              sdevo.xml, strict_clock.xml
 beast/sdevo/      sdevo.log, sdevo.trees, sdevo.typed.trees,
-                  sdevo.typed.node.trees, and the MCMC state file
-beast/strict_clock/ corresponding strict_clock.* files
+                  sdevo.typed.node.trees, the MCMC state file,
+                  summary.tree, treeannotator.log
+beast/strict_clock/ corresponding strict_clock.* files,
+                  summary.tree, treeannotator.log
+comparison/sdevo/ tree_comparison.tsv, tree_comparison.txt
+comparison/strict_clock/ corresponding tree comparison files
 ```
 
 `subsampled.tsv` contains the N selected survivors and all their ancestors;
 `subsampled_survivors.tsv` contains exactly those N survivors. Only the latter
 is converted to FASTA, so extinct ancestors are not treated as sampled taxa.
 Tree visualizations use the sampled ancestry; world plots use all final survivors.
+
+`CALCULATE_PREDICTED_BIRTHRATE` consumes each completed BEAST posterior log,
+retaining its run index and model. `predicted_birthrates.tsv` retains the posterior
+columns and adds `birth_probability_center`, `birth_probability_edge`, and
+`center_minus_edge`. `predicted_birthrate_summary.tsv` is a headerless two-column
+metric/value TSV containing the two state means and mean center-minus-edge difference.
+By default, the first 10% of posterior rows are discarded before either output
+is calculated; use `--burnin 0` to retain every row. The conversion preserves the script's
+assumptions of constant rates with no state changes within a tick and one model-time
+unit per simulation tick.
+
+`SUMMARIZE_BEAST_TREES` consumes each model's ordinary `.trees` file and runs
+TreeAnnotator to select a maximum clade credibility tree with common ancestor
+node heights (`-heights ca`). The default `--burnin 0.1` becomes TreeAnnotator's
+`-burnin 10`; TreeAnnotator requires a whole-number percentage, so the fraction
+must be between `0` and `0.99` in increments of `0.01`. Each model publishes one
+NEXUS `summary.tree` and its `treeannotator.log`.
+
+`COMPARE_TREES` takes each summary and its run's `subsample/subsampled.tsv`, then
+calls `bin/compare_trees.py` to reconstruct the simulation tree and compare it
+with the inferred tree. `tree_comparison.tsv` has `metric` and `value` columns,
+recording the simulation branch-length mode, tip and branching-ancestor counts,
+RF distance and its normalization, differing-clade counts, pairwise-distance
+Spearman correlation and p-value, and scaled mean absolute error.
+`tree_comparison.txt` contains the readable report and the cell IDs in every
+differing clade. CLI reports call the BEAST tree "inferred" for either model.
+
+The CLI can also run independently:
+
+```bash
+python bin/compare_trees.py \
+    --beast-tree results/run_0/beast/sdevo/summary.tree \
+    --ancestry-log results/run_0/subsample/subsampled.tsv \
+    --branch-length time --output tree_comparison.tsv > tree_comparison.txt
+```
+
+The ancestry TSV must include `id`, `parent_id`, `birth_date`, `death_date`, and
+`states`, including all ancestors back to one root. The survivors-only TSV
+cannot reconstruct this tree. Both trees must contain the same unique tip IDs
+and at least three tips. Pass one NEXUS summary tree, not a posterior collection;
+multiple-tree inputs are rejected. `--branch-length time` uses logged lifetimes;
+`mutation` uses one unit per generation, rather than observed sequence mutations.
+Distances are sums of branch lengths between tips, divided by each tree's own
+maximum. Rank correlation is reported as `nan` when a distance vector is constant.
+Existing notebook calls to `compare_to_sdevo(tree)` remain supported, and can
+also provide an explicit summary path as the second argument.
+
+After an existing workflow finishes, rerun it with `-resume <original-run-name>`
+and the same upstream parameters to reuse its completed BEAST tasks and execute
+the downstream stages. Preserve `.nextflow/cache` and the original `work/`
+directory. Adding tree summarization and comparison does not change the
+`RUN_BEAST` process or its inputs; changes to its upstream files or parameters can still invalidate
+its cache. Nextflow resume reuses completed tasks; it does not resume the MCMC
+state of an interrupted BEAST task.
 
 ## Differences and fixes relative to the drawing
 
@@ -120,15 +194,19 @@ Tree visualizations use the sampled ancestry; world plots use all final survivor
 | `bin/create_beast_xml.py` | Resolved committed merge markers and corrected the default template filename | The markers made the script invalid Python. The required explicit `--simulation-log` option is preserved with its clock-calibration behavior, and the default now points to the existing `assets/SDEVO_template.xml`. |
 | `bin/sim.py`, `generate_strands()` | Corrected mutation-site indexing | Mutation IDs start at 1; sequence construction previously used `0..length-1`, adding an unused site and omitting the last mutation. Both loops now use `1..length`, so FASTA differences agree with logged mutations and clock calibration. |
 | `bin/visualize_sim.py` | Added a headless visualization entry point | The existing visuals were notebook-driven. The script reuses the ancestry plotting functions and saves world PNGs, a tree PNG/SVG, and annotated Newick without a GUI. The tree time axis is explicitly logged simulation time, including final-snapshot bookkeeping. |
-| `nextflow.config` | Made N, seeds, both templates, BEAST executable, and MCMC settings explicit | The drawing does not specify these values. Defaults use N=100 and seed=42; the chain length and logging interval match the supplied templates. All can be overridden from the command line. |
+| `nextflow.config` | Made N, seeds, both templates, BEAST executable, MCMC settings, and posterior burn-in explicit | The drawing does not specify these values. Defaults use N=100, seed=42, 100,000 MCMC steps, and 10% posterior burn-in. All can be overridden from the command line. |
+| `CALCULATE_PREDICTED_BIRTHRATE` | Extended the diagram beyond BEAST logs with posterior birth-probability summaries | Each completed model log feeds the existing prediction script; per-sample probabilities and a mean center-minus-edge summary are published separately for every run and model. |
+| `SUMMARIZE_BEAST_TREES` | Added TreeAnnotator after each BEAST run | The ordinary posterior tree file becomes one maximum clade credibility summary with common ancestor node heights and the configured burn-in. Existing `RUN_BEAST` inputs, script, and outputs are unchanged so completed tasks can be reused. |
+| `COMPARE_TREES` | Added comparisons against the sampled simulation ancestry | Each model's summary is paired by run index with the sampled cells and all their ancestors. The CLI saves metrics and reports differing cell clades without changing upstream processes. |
 
 The existing lineage statistic remains `generation / (max(death_date) - 1)`;
 the founder's generation is still 1. Ground-truth birth rates remain observed
 successful divisions per processed cell update, grouped by the state immediately
 before the action. They are not the configured birth-attempt probability, and
 BEAST's continuous-time rates require a model/time interpretation before being
-compared with these discrete frequencies. This DAG ends at BEAST logs and trees;
-it does not perform an unrequested posterior comparison or convergence analysis.
+compared with these discrete frequencies. Posterior logs now also feed the
+per-tick birth-probability conversion described above. Convergence is not assessed
+automatically.
 
 ## Verification
 
@@ -140,6 +218,7 @@ nextflow run main.nf -profile smoke --outdir smoke-results -resume
 ```
 
 The smoke profile uses both growth models with 64 target cells, 12 sampled
-survivors, and 100 MCMC steps logged every 20 steps. It exercises all eight
-process definitions, including four real BEAST executions (18 tasks total).
+survivors, and 100 MCMC steps logged every 20 steps. It exercises all eleven
+process definitions, including four real BEAST executions and four posterior
+prediction tasks, plus four TreeAnnotator tasks and four tree comparisons (30 tasks total).
 These short chains verify execution and output contracts, not posterior convergence.
