@@ -12,6 +12,9 @@ from bin.log_to_fasta import convert_fasta
 from bin.subsample import subsample_log
 
 
+ASSETS = Path(__file__).resolve().parents[1] / "assets"
+
+
 class BeastXmlTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -26,15 +29,15 @@ class BeastXmlTests(unittest.TestCase):
         self.survivors.to_csv(survivors_file, sep="\t", index=False)
         self.fasta = convert_fasta(survivors_file, self.directory / "sampled.fasta")
 
-    def make_xml(self, model):
+    def make_xml(self, template_name, output_name):
         output = create_beast_xml(
-            self.fasta, simulation_log=self.log, output_path=self.directory / f"{model}.xml",
-            clock_model=model, chain_length=100, log_every=20,
+            self.fasta, simulation_log=self.log, output_path=self.directory / f"{output_name}.xml",
+            template_path=ASSETS / template_name, chain_length=100, log_every=20,
         )
         return ET.parse(output).getroot()
 
     def test_alignment_clock_calibration_and_file_names(self):
-        root = self.make_xml("sdevo")
+        root = self.make_xml("SDEVO_template.xml", "sdevo")
         self.assertEqual(len(root.findall("data/sequence")), len(self.survivors))
         self.assertEqual(
             {sequence.get("value") for sequence in root.findall("data/sequence")},
@@ -52,8 +55,8 @@ class BeastXmlTests(unittest.TestCase):
         self.assertEqual(filenames, {"sdevo.log", "sdevo.trees", "sdevo.typed.trees", "sdevo.typed.node.trees", "sdevo.traj"})
 
     def test_strict_clock_preserves_the_bdmm_prior_and_typed_tree_logging(self):
-        sdevo = self.make_xml("sdevo")
-        strict = self.make_xml("strict")
+        sdevo = self.make_xml("SDEVO_template.xml", "sdevo")
+        strict = self.make_xml("Strict_Clock_template.xml", "strict")
         clock = strict.find(".//branchRateModel")
         self.assertEqual(clock.get("spec"), "beast.evolution.branchratemodel.StrictClockModel")
         self.assertIsNone(clock.get("relativeClockRates"))
@@ -68,6 +71,21 @@ class BeastXmlTests(unittest.TestCase):
         for root in (sdevo, strict):
             values = root.find(".//rhoSampling/parameter[@name='values']").text
             self.assertEqual(len(values.split()), 2)
+
+    def test_template_estimation_flags_are_preserved(self):
+        template = ET.parse(ASSETS / "SDEVO_template.xml")
+        root = template.getroot()
+        root.find(".//branchRateModel/parameter[@name='clock.rate']").set("estimate", "true")
+        root.find(".//parameter[@id='birthRateCanonical.t:log_eden_subsampled']").set("estimate", "false")
+        template_path = self.directory / "custom_template.xml"
+        template.write(template_path)
+        output = create_beast_xml(
+            self.fasta, simulation_log=self.log, template_path=template_path,
+            output_path=self.directory / "custom.xml",
+        )
+        generated = ET.parse(output).getroot()
+        self.assertEqual(generated.find(".//branchRateModel/parameter[@name='clock.rate']").get("estimate"), "true")
+        self.assertEqual(generated.find(".//parameter[@id='birthRateCanonical.t:sampled']").get("estimate"), "false")
 
 
 if __name__ == "__main__":
