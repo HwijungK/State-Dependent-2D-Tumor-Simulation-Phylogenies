@@ -65,8 +65,12 @@ def load_sdevo_tree(tns: dendropy.TaxonNamespace) -> dendropy.Tree:
 
 def keep_tips_and_branch_points(tree: dendropy.Tree, name: str) -> None:
     """Validate branch lengths and remove ancestors with only one child."""
+    root = tree.seed_node
+    if root is None:
+        raise ValueError(f"{name}: tree has no root node.")
+
     for node in tree.preorder_node_iter():
-        if node is not tree.seed_node:
+        if node is not root:
             length = node.edge_length
             if length is None or not np.isfinite(length) or length < 0:
                 raise ValueError(f"{name}: branch lengths must be finite and nonnegative.")
@@ -77,11 +81,16 @@ def keep_tips_and_branch_points(tree: dendropy.Tree, name: str) -> None:
             )
 
     tree.suppress_unifurcations()
-    while len(tree.seed_node.child_nodes()) == 1:
-        child = tree.seed_node.child_nodes()[0]
-        child.parent_node = None
-        tree.seed_node = child
-    tree.seed_node.edge_length = None
+    root = tree.seed_node
+    if root is None:
+        raise ValueError(f"{name}: tree has no root node.")
+
+    while len(root.child_nodes()) == 1:
+        root = root.child_nodes()[0]
+        root.parent_node = None
+
+    tree.seed_node = root
+    root.edge_length = None
     tree.encode_bipartitions()
 
 
@@ -159,13 +168,13 @@ def compare_trees(sim_tree_in: dendropy.Tree, inferred_tree_in: dendropy.Tree) -
     sim_clades, inferred_clades = clade_sets(sim_tree), clade_sets(inferred_tree)
     only_inferred, only_sim = inferred_clades - sim_clades, sim_clades - inferred_clades
     rf = treecompare.symmetric_difference(sim_tree, inferred_tree)
-    labels = sorted(sim_tips)
-    sim_d = scaled_pairwise_distances(sim_tree, labels)
-    inferred_d = scaled_pairwise_distances(inferred_tree, labels)
+    sorted_labels = sorted(sim_tips)
+    sim_d = scaled_pairwise_distances(sim_tree, sorted_labels)
+    inferred_d = scaled_pairwise_distances(inferred_tree, sorted_labels)
     # Rank correlation is undefined when either distance vector is constant.
     rho, p_value = (float("nan"), float("nan"))
     if np.ptp(sim_d) > 0 and np.ptp(inferred_d) > 0:
-        rho, p_value = spearmanr(sim_d, inferred_d)
+        rho, p_value = np.asarray(spearmanr(sim_d, inferred_d), dtype=float)
     metrics = {
         "tips_compared": n_tips,
         "sim_branching_ancestors": len(sim_tree.internal_nodes()),

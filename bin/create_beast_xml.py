@@ -71,7 +71,7 @@ def find_fasta(path: str | Path) -> Path:
 
 def read_fasta(path: str | Path) -> list[FastaRecord]:
     """Read aligned, possibly multiline DNA sequences and simulation headers."""
-    sequences = {}
+    sequences: dict[str, list[str]] = {}
     current_taxon = None
     with open(path) as file:
         for line_number, line in enumerate(file, start=1):
@@ -116,9 +116,9 @@ def calculate_sampling_proportions(
 ) -> dict[str, float]:
     """Count final survivors in the complete log and verify the sampled cells."""
     latest_time = None
-    survivors = {}
+    survivors: dict[str, tuple[str, str | None]] = {}
     all_ids = set()
-    children = Counter()
+    children: Counter[str] = Counter()
     roots = 0
     with open(simulation_log, newline="") as file:
         reader = csv.DictReader(file, delimiter="\t")
@@ -285,10 +285,13 @@ def create_beast_xml(
     rho_values[0].text = " ".join(str(proportions[state]) for state in TYPES)
 
     clock_value = root.find(".//branchRateModel/parameter[@name='clock.rate']")
+    assert clock_value is not None
     clock_value.text = str(clock_rate)
 
     if chain_length is not None:
-        root.find("run").set("chainLength", str(chain_length))
+        root_run = root.find("run")
+        if root_run is not None:
+          root_run.set("chainLength", str(chain_length))
     if log_every is not None:
         for logger in root.iter("logger"):
             logger.set("logEvery", str(log_every))
