@@ -9,12 +9,10 @@ Examples, run from the project directory:
 
 import argparse
 import json
-from typing import Literal, Set
+from typing import Literal
 import numpy as np
 import pandas as pd
 from pathlib import Path
-from itertools import accumulate
-from functools import reduce
 import ast
 from itertools import permutations
 
@@ -31,7 +29,7 @@ class Cell:
                  state: CellState,
                  x: int, y: int, birth_date: int, generation: int,
                  death_rate: float, birth_rate: float,
-                 mutations: Set[int]):
+                 mutations: set[int]):
         self.cell_id = cell_id
         self.parent_id = parent_id
         self.state = state
@@ -201,7 +199,7 @@ class World:
     def birth_new_cell(self, parent: Cell) -> bool:
         """Replace the parent with two daughters; return whether division succeeds."""
         parent.state = self._get_cell_state(parent)
-        empty_neighboring_indices = []
+        empty_neighboring_indices: list[tuple[int, int]] = []
         for x in range(parent.x - 1, parent.x + 2):
             for y in range(parent.y - 1, parent.y + 2):
                 if x == parent.x and y == parent.y:
@@ -211,6 +209,7 @@ class World:
                 if self.grid[x, y] is None:
                     empty_neighboring_indices.append((x, y))
 
+        cell_position: tuple[int, int] | None
         if empty_neighboring_indices:
             cell_position = empty_neighboring_indices[rng.integers(len(empty_neighboring_indices))]
         elif self.growth_model == "boundary":
@@ -289,7 +288,7 @@ class World:
         x = parent.x + dx
         y = parent.y + dy
 
-        occupied_positions = []
+        occupied_positions: list[tuple[int, int]] = []
 
         # find first empty position in chosen direction
         while True:
@@ -345,10 +344,13 @@ class World:
             for i in range(1, seq_length + 1)
         }
 
-        df['seq'] = df['mutations'].map(
-            lambda mut:
-            "".join(mapping[i][1] if i in mut else mapping[i][0] for i in range(1, seq_length + 1))
-        )
+        def make_sequence(mutations: set[int]) -> str:
+            return "".join(
+                mapping[i][1] if i in mutations else mapping[i][0]
+                for i in range(1, seq_length + 1)
+            )
+
+        df['seq'] = df['mutations'].map(make_sequence)
 
         # Write result to logfile
         df.to_csv(self.log_file, sep = "\t", index = False)

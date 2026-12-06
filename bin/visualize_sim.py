@@ -44,7 +44,8 @@ def visualize(simulation_log: Path, ancestry_log: Path, rates_file: Path, output
     rates_by_id = dict(zip(rates["id"], rates["lineage_mean_birthrate"]))
     fig, ax = plot_sim_tree(to_biopython_tree(tree), birth_rates=rates_by_id)
     legend = ax.get_legend()
-    ax.legend(handles=legend.legend_handles, title="Cell state", loc="upper left", bbox_to_anchor=(1.02, 1))
+    if legend is not None:
+      ax.legend(handles=legend.legend_handles, title="Cell state", loc="upper left", bbox_to_anchor=(1.02, 1))
     fig.axes[1].set_ylabel("Lineage mean birth rate\n(generation / tick)", fontsize=10)
     ax.set_xlabel("Logged simulation time")
     ax.set_title("Sampled ancestry colored by lineage mean birth rate")

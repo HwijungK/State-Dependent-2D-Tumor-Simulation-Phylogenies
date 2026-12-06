@@ -3,18 +3,21 @@
 """Reconstruct and plot cell ancestry from a completed Eden simulation log."""
 
 import re
+from collections.abc import Callable
 from pathlib import Path
-from typing import Literal
+from typing import Literal, cast
 
 import dendropy
 import matplotlib.pyplot as plt
 import pandas as pd
-from Bio import Phylo
 from Bio.Phylo.BaseTree import Clade, Tree
+from Bio.Phylo.Newick import Clade as NewickClade
+from Bio.Phylo._utils import draw as draw_tree
+from matplotlib import colormaps
 from matplotlib.axes import Axes
+from matplotlib.cm import ScalarMappable
+from matplotlib.colors import Normalize, to_hex
 from matplotlib.figure import Figure
-
-import matplotlib as mpl
 from matplotlib.lines import Line2D
 
 
@@ -77,11 +80,11 @@ def build_dendropy_tree(
         raise ValueError(f"Missing parent IDs: {', '.join(map(str, missing_parents))}.")
 
     # Validate connectivity before DendroPy can reject a cyclic attachment.
-    children = {cell_id: [] for cell_id in df["id"]}
-    for row in df.itertuples(index=False):
-        if pd.notna(row.parent_id):
-            children[row.parent_id].append(row.id)
-    connected_ids = set()
+    children: dict[str, list[str]] = {cell_id: [] for cell_id in df["id"]}
+    parent_rows = df.loc[df["parent_id"].notna(), ["id", "parent_id"]]
+    for cell_id, parent_id in parent_rows.itertuples(index=False, name=None):
+        children[parent_id].append(cell_id)
+    connected_ids: set[str] = set()
     pending = [root_ids[0]]
     while pending:
         cell_id = pending.pop()
@@ -92,14 +95,15 @@ def build_dendropy_tree(
 
     survivor_ids = set(df.loc[df["death_date"].eq(df["death_date"].max()), "id"])
     # Create every node first so the input row order does not matter.
-    nodes = {}
-    for row in df.itertuples(index=False):
+    nodes: dict[str, dendropy.Node] = {}
+    lifetimes = df["death_date"] - df["birth_date"]
+    for cell_id, state, lifetime in zip(df["id"], df["states"], lifetimes):
         node = dendropy.Node(
-            label=str(row.id) if row.id in survivor_ids else None,
-            edge_length=row.death_date - row.birth_date if branch_length == "time" else 1,
+            label=str(cell_id) if cell_id in survivor_ids else None,
+            edge_length=lifetime if branch_length == "time" else 1,
         )
-        node.annotations.add_new("type", row.states)
-        nodes[row.id] = node
+        node.annotations.add_new("type", state)
+        nodes[cell_id] = node
     for parent_id, child_ids in children.items():
         for child_id in child_ids:
             nodes[parent_id].add_child(nodes[child_id])
@@ -116,7 +120,7 @@ def to_biopython_tree(tree: dendropy.Tree) -> Tree:
     The returned tree is ladderized for plotting; the input is unchanged.
     """
     clades = {
-        node: Clade(
+        node: NewickClade(
             name=node.label or (node.taxon.label if node.taxon else None),
             branch_length=node.edge_length,
         )
@@ -153,7 +157,7 @@ def plot_sim_tree(
     can customize, display, or save the figure.
     """
     state_colors = {"edge": "#E69F00", "center": "#0072B2"}
-    types_by_clade = {}
+    types_by_clade: dict[Clade, str] = {}
     for clade in tree.find_clades():
         match = re.search(r"(?:^&|,)\s*type\s*=\s*([^,]+)", getattr(clade, "comment", None) or "")
         node_type = match.group(1).strip().strip("\"'") if match else None
@@ -161,8 +165,7 @@ def plot_sim_tree(
             raise ValueError("Each node must have a type annotation of 'edge' or 'center'.")
         types_by_clade[clade] = node_type
 
-
-    rates_by_clade = {}
+    rates_by_clade: dict[Clade, float] = {}
     if birth_rates:
         for clade in tree.find_clades(order="postorder"):
             if clade.name is not None:
@@ -173,14 +176,14 @@ def plot_sim_tree(
                 rates_by_clade[clade] = sum(tip_rates) / len(tip_rates)
 
     use_rate = bool(rates_by_clade)
+    cmap = colormaps["viridis"]
+    norm = Normalize(
+        vmin=vmin if vmin is not None else min(rates_by_clade.values(), default=None),
+        vmax=vmax if vmax is not None else max(rates_by_clade.values(), default=None),
+    )
     if use_rate:
-        norm = mpl.colors.Normalize(
-            vmin=vmin if vmin is not None else min(rates_by_clade.values()),
-            vmax=vmax if vmax is not None else max(rates_by_clade.values()),
-        )
-        cmap = plt.get_cmap("viridis")
         for clade, r in rates_by_clade.items():
-            clade.color = mpl.colors.to_hex(cmap(norm(r)))
+            clade.color = to_hex(cmap(norm(r)))
             clade.width = 1.8
     else:
         tree.root.color = "#237A8A"
@@ -189,9 +192,13 @@ def plot_sim_tree(
     if ax is None:
         fig, ax = plt.subplots(figsize=(10, max(4, 0.28 * tree.count_terminals())))
     else:
-        fig = ax.figure
+        parent_figure = ax.get_figure(root=True)
+        if parent_figure is None:
+            raise ValueError("The supplied axes must belong to a figure.")
+        fig = parent_figure
 
-    Phylo.draw(
+    # Biopython's untyped str default incorrectly infers label_func as type[str].
+    cast(Callable[..., None], draw_tree)(
         tree,
         axes=ax,
         do_show=False,
@@ -203,11 +210,11 @@ def plot_sim_tree(
     x_positions = tree.depths()
     if not max(x_positions.values()):
         x_positions = tree.depths(unit_branch_lengths=True)
-    y_positions = {
+    y_positions: dict[Clade, float] = {
         tip: index for index, tip in enumerate(tree.get_terminals(), start=1)
     }
-    has_survivor = {}
-    marked_clades = []
+    has_survivor: dict[Clade, bool] = {}
+    marked_clades: list[Clade] = []
     for clade in tree.find_clades(order="postorder"):
         is_survivor = clade.name is not None
         surviving_branches = sum(has_survivor[child] for child in clade.clades)
@@ -231,11 +238,11 @@ def plot_sim_tree(
                        cmap=cmap, norm=norm, marker=marker, s=36,
                        edgecolors="white", linewidths=0.6, zorder=4)
         else:
-            ax.scatter(xs, ys, marker=marker, s=36, color=state_colors[state],
+            ax.scatter(xs, ys, marker=marker, s=36, color=state_colors[state], label=state,
                        edgecolors="white", linewidths=0.6, zorder=4)
 
     if use_rate:
-        sm = mpl.cm.ScalarMappable(norm=norm, cmap=cmap)
+        sm = ScalarMappable(norm=norm, cmap=cmap)
         fig.colorbar(sm, ax=ax, pad=0.02, shrink=0.4,
                      label="Lineage mean birth rate (generation / tick)")
         handles = [Line2D([], [], marker=m, linestyle="", color="gray", label=s)

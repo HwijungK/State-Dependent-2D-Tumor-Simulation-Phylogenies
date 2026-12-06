@@ -3,17 +3,20 @@
 """Plot sampled simulation ancestry beside a TreeAnnotator NEXUS summary."""
 
 import argparse
+from collections.abc import Callable
 from collections import Counter
 import math
 from pathlib import Path
+from typing import cast
 
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.lines import Line2D
 from matplotlib.ticker import MaxNLocator
-from Bio import Phylo
 from Bio.Phylo.BaseTree import Tree
+from Bio.Phylo._io import read as read_tree
+from Bio.Phylo._utils import draw as draw_tree
 
 from reconstruct_sim_tree import build_dendropy_tree, read_sim_log, to_biopython_tree
 
@@ -75,7 +78,7 @@ def load_trees(ancestry_log: Path, summary_tree: Path) -> tuple[Tree, Tree, dict
         f"{row.states}_{row.id}_{row.death_date}": row.id
         for row in survivors.itertuples(index=False)
     }
-    inferred = Phylo.read(summary_tree, "nexus")
+    inferred = read_tree(summary_tree, "nexus")
     for tip in inferred.get_terminals():
         if tip.name in taxa:
             tip.name = taxa[tip.name]
@@ -125,7 +128,8 @@ def plot_comparison(actual: Tree, inferred: Tree, states: dict[str, str], *, mod
             axes, (actual, inferred), heights, ("Actual tree", f"BEAST tree — {model_name} (MCC)"),
         ):
             tree.root.color = "#344054"
-            Phylo.draw(
+            # Biopython's untyped str default incorrectly infers label_func as type[str].
+            cast(Callable[..., None], draw_tree)(
                 tree, axes=ax, do_show=False, show_confidence=False,
                 label_func=lambda clade: clade.name if clade.is_terminal() else None,
                 label_colors=colors,
